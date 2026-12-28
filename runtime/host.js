@@ -2,6 +2,7 @@ import './platform.js';
 import { createMatch, step } from '@vt/match.js';
 import { applyCut } from '@vt/erosion.js';
 import { kernel } from '@vt/physics.js';
+import { groundMap } from '@vt/verges.js';
 
 // Run the same authored fixture in the browser, Node, and the isolated server.
 export function witness(revive = true) {
@@ -47,13 +48,77 @@ export function witness(revive = true) {
 }
 
 import { Room } from './room.js';
+import { sample } from '@vt/online-wire.js';
 export { Room };
 export { mapVersion, posePacket, readPose, encodeActors, sample, orderedUpdates } from '@vt/online-wire.js';
 let room;
 
+function createRoom(config, emit) {
+    // The first grenade bounce or mine check must never rasterize a whole map.
+    for (const index of new Set(config.maps)) groundMap(index);
+    return new Room(config, emit);
+}
+
+// Exercise the real join, input and replication paths before accepting peers.
+// This room has its own output sink. It can never save XP or send test packets.
+export function exercise(config, count, emit, measure, offset = 0) {
+    const bots = !measure && config.bots_enabled ? Math.min(config.max_bots, 4) : 0;
+    const seats = config.player_slots - bots, viewers = config.spectator_slots;
+    const trial = createRoom({ ...config, bots_enabled: bots > 0, max_bots: bots }, emit);
+    for (let i = 0; i < seats + viewers + 2; i++) {
+        const id = i + 1;
+        trial.join(id, { id, name: 'Load-' + i, xp: Array(7).fill(0) }, {
+            ...trial.info(), play: i < seats || i >= seats + viewers, team: i % 2, role: i % 5,
+        });
+        const s = trial.sessions.get(id);
+        trial.control(s, { k: 'ready', world: s.world, checksum: trial.checksum });
+    }
+    trial.publish();
+    for (const s of trial.sessions.values()) trial.control(s, { k: 'sync', world: s.world, n: s.sync });
+    for (let i = 0; i < count; i++) {
+        const messages = [];
+        if (i % 2 === 0) for (const s of trial.sessions.values()) {
+            const ack = Array.from(s.views.keys()).at(-1) ?? 0;
+            const { world, serial, cid } = s;
+            for (let n = s.received + 1; n <= s.regionSeq; n++)
+                messages.push(['message', cid, { k: 'regionAck', world, n }]);
+            if (s.slot == null) {
+                messages.push(['message', cid, { k: 'ack', world, serial, ack }]);
+                continue;
+            }
+            const a = trial.g.actors[s.slot];
+            const n = s.sequence + 1, f = i / 2 + 1 + (cid - 1) * 37 + offset;
+            const row = sample(n, {
+                up: f % 360 < 265, right: f % 270 < 80, left: f % 270 > 195,
+                sprint: f % 460 < 140, jump: f % 157 === 0, shoot: f % 143 < 35,
+                use: f % 125 < 55, reload: f % 520 === 370,
+                lookX: .008 * Math.sin(f / 31) + (f % 235 < 15 ? .045 : 0),
+                lookY: .001 * Math.cos(f / 39),
+                slot: f % 580 === 0 ? 4 : f % 580 === 150 ? 3 : f % 720 === 100 ? 5 : 0,
+            });
+            if (n === 1) s.repeated = [];
+            s.repeated.push(row);
+            if (s.repeated.length > 3) s.repeated.shift();
+            messages.push(['message', cid, {
+                world, serial, generation: a.generation, life: a.life,
+                k: 'i', rows: s.repeated, shown: trial.g.tick - 9, ack,
+            }]);
+        }
+        if (measure) measure(trial, messages, i);
+        else trial.tick(messages);
+    }
+    return trial.g.world.cuts.length;
+}
+
+export function startRoom(config, emit) {
+    // Compile hot paths with 3.5 s of simulated combat before the 120 Hz clock starts.
+    exercise(config, 420, () => {}, null, 344);
+    return createRoom(config, emit);
+}
+
 export function pump(input) {
     if (input === 'witness') return VT_NATIVE.emit(0, 0, JSON.stringify([witness(), witness(false)]));
     if (room) room.tick(input ? JSON.parse(input) : []);
-    else room = new Room(JSON.parse(input), VT_NATIVE.emit);
+    else room = startRoom(JSON.parse(input), VT_NATIVE.emit);
     return room.g.world.cuts.length;
 }

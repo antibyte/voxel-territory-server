@@ -10,7 +10,7 @@ Build on a development machine. The 512 MB runtime target does not cover compila
 
 Place the [game checkout](https://github.com/antibyte/AuraGo) at `../AuraGo` or set `AURAGO` to an absolute path for the Node tools. Use the same game sources for **both** builds. The multiplayer files include `scripts/voxel-territory-version.mjs` and `scripts/voxel-territory-motion.rs`.
 
-For rules ID `e8c15ce3d231e055c57fe228` use the following reproducible checkout. Run this from the server directory with **no existing** `../AuraGo` directory. The patch contains only the game sources, scripts, styles and translations for this build. Skip the patch if your checkout already has this matching revision.
+For rules ID `0d0d35a41609e3a7d85cff7c` use the following reproducible checkout. Run this from the server directory with **no existing** `../AuraGo` directory. The patch contains only the game sources, scripts, styles and translations for this build. Skip the patch if your checkout already has this matching revision.
 
 ```sh
 (
@@ -20,8 +20,8 @@ For rules ID `e8c15ce3d231e055c57fe228` use the following reproducible checkout.
   git -C ../AuraGo checkout --detach 8c9225abe302c2b9c39dc3e5b8863d61bd8c65b2
   patchfile=$(mktemp)
   trap 'rm -f -- "$patchfile"' EXIT
-  curl -fsSLo "$patchfile" https://auragobot.de/play/source/voxel-territory-e8c15ce3d231e055c57fe228.patch
-  printf '%s  %s\n' 6d395bb68cfbcdeee4d98d2074d8d382611aac098e4175860442dc62aa41508a "$patchfile" | sha256sum -c -
+  curl -fsSLo "$patchfile" https://auragobot.de/play/source/voxel-territory-0d0d35a41609e3a7d85cff7c.patch
+  printf '%s  %s\n' 1d96a1f1afb167d45d674c7306ae6785775e2874156c8c0d3983199c2a1c94f0 "$patchfile" | sha256sum -c -
   git -C ../AuraGo apply "$patchfile"
 )
 ```
@@ -64,7 +64,15 @@ Check [server information](http://127.0.0.1:8787/v1/info). For a combined server
 | `friendly_fire`, `respawn_seconds`, `difficulty`, `seed` | Team damage, 3 or 10 second respawn, bot skill 0–2 and first-round seed |
 | `database` | Private SQLite file, outside the web root. Paths are relative to the working directory unless absolute |
 
-For two virtual CPUs with 512 MB available to the process start with 16 players and four viewers. Measure sustained combat before increasing capacity. Track `hz`, `p99`, `over6`, `over`, `queue` and peak memory in the ten-second server samples. A step has 8.33 ms. The performance target is 99% below 6 ms. Map loads and heavy collapses can exceed this.
+Startup runs 420 simulated combat steps in a disposable room to warm the script engine before accepting players. When bots are enabled, up to four of those seats run AI so the first human does not pay its full startup cost. The dedicated measurement script still fills all seats with scripted human input. Allow a few seconds for the first successful `/v1/info` response. The live room starts with fresh terrain and no rehearsal profiles or XP.
+
+Start with 16 players and four viewers on two virtual CPUs with 512 MB available to the process. Measure sustained combat before increasing capacity. The world runs at 120 Hz. Clients send 60 input batches per second. Each active viewer receives 30 pose updates per second. Three groups share the sends over each four-step interval. The fourth step handles the heaviest damage work.
+
+The goal is to finish 99% of steps below 6 ms within the 8.33 ms budget. Check whole matches, including the first engagement and map change. A mean rate near 120 Hz can hide spikes. Each sample covers 1,200 steps. Reporting uses a bounded background queue, so a busy reporter may skip a sample.
+
+- `mean_us`, `tick_us_p50`, `p95`, `p99` and `max` measure step duration in microseconds, including optional V8 maintenance. `over6` counts steps over 6,000 µs, `over` counts those over one interval, and `missed` also accounts for late starts.
+- `wake_us`, `work_us` and `idle_us` give separate maxima for late starts, processing through packet dispatch and V8 maintenance. They can come from different steps. `late_us` is the maximum time past a deadline.
+- `slow_map` and `slow_cuts` identify the map and new terrain changes on the slowest step. Inspect `queue` for pending bytes, `peak_kib` for process high-water memory and the cgroup for the service memory limit.
 
 ## Playing and reconnecting
 
@@ -102,8 +110,11 @@ The browser parity test needs `VT_CHROME` and the native witness. Use a **privat
 ```sh
 export VT_CHROME=/path/to/chrome
 VT_TEST_URL=https://game.example VT_REQUIRE_QUIC=1 node --test tests/connect.test.mjs
-VT_TEST_URL=https://game.example/play node --test tests/play.test.mjs
+VT_TEST_URL=https://game.example/play VT_REQUIRE_QUIC=1 node --test tests/play.test.mjs
+VT_TEST_URL=https://game.example/play VT_WSS_ONLY=1 node --test tests/play.test.mjs
 VT_BENCH=https://game.example VT_WEB=/play/ node scripts/load.mjs 7350 16 4 2 soak
 ```
 
-Load arguments are duration in seconds, players, spectators, overflow players and profile (`clean`, `loss` or `soak`). The soak run reconnects one client and optionally requests the game bundle every two minutes. Reported acknowledgement times include input scheduling and network transit. They are distinct from transport ping. Use `node scripts/measure.mjs objective 12000 16 0` for a deterministic CPU-only comparison.
+For a local test certificate, give Chrome its public key pin in `VT_TEST_SPKI` and set `VT_TEST_CERT` to the public PEM file for WebTransport. Set `NODE_EXTRA_CA_CERTS` to the test CA when the test worker fetch needs it. Leave these variables unset for a normally trusted host.
+
+Load arguments are duration in seconds, players, spectators, overflow players and profile (`clean`, `loss` or `soak`). The soak run reconnects one client and optionally requests the game bundle every two minutes. Reported acknowledgement times include input scheduling and network transit. They are distinct from transport ping. Use `node scripts/measure.mjs objective 12000 16 0` for a deterministic CPU-only comparison. Arguments select mode, ticks, player slots (16 or 32) and map (0–6). The room also has four or eight spectators and two waiting connections. The tool measures input processing through replication from a cold room, excluding socket I/O and the separate startup rehearsal. It prints all steps and a second sample after 800 warm-up steps. `quantilesUs` lists p50, p95, p99, p99.9 and maximum in microseconds.

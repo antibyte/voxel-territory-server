@@ -3,12 +3,35 @@ import { mapVersion, protocol } from '@vt/online-wire.js';
 import { History } from './history.js';
 import { receive, advance, resetInput } from './input.js';
 import { assign } from './seats.js';
+import { health } from '@vt/rules.js';
 import { frame, project, resetView, resetWorld } from './replication.js';
 import { Regions } from './regions.js';
+import { arena } from '@vt/maps.js';
+import { worldSteps } from '@vt/world.js';
+import { prepareCrowns } from '@vt/fallen-foliage.js';
 
 const isRole = n => Number.isInteger(n) && n >= 0 && n <= 4;
 const stats = ['kills', 'points', 'deaths', 'revives', 'assists', 'heads', 'grenades'];
 const notReady = -100000;
+
+// A fresh scene per round. Joining, leaving and earning XP during preparation
+// cannot change the pending world. Seats are assigned only at the handoff.
+function* prepareLevel(c, round, swap) {
+    const index = c.maps[(round - 1) % c.maps.length];
+    const world = yield* worldSteps(index, c.mode === 'panzerfaust', arena(c.mode));
+    yield* prepareCrowns(world);
+    yield;
+    const checksum = mapVersion(world);
+    if (swap) return { world, checksum };
+    yield;
+    const game = createMatch({
+        index, teamSize: c.player_slots / 2, mode: c.mode, friendly: c.friendly_fire,
+        respawnDelay: c.respawn_seconds, difficulty: c.difficulty, botsOnly: true, seed: c.seed + round - 1,
+    }, undefined, world);
+    yield;
+    return { game, checksum, roster: game.actors.map(a => ({ ...a })) };
+}
+
 export class Room {
     constructor(config, emit) {
         this.config = config;
@@ -24,15 +47,19 @@ export class Room {
     send(s, msg) {
         if (s.cid) this.emit(s.cid, 0, typeof msg === 'string' ? msg : JSON.stringify(msg));
     }
+    warm(round, swap = false) {
+        if (this.pending?.round !== round || this.pending.swap !== swap)
+            this.pending = { round, swap, steps: prepareLevel(this.config, round, swap) };
+        return this.pending.level ??= this.pending.steps.next().value;
+    }
+
     start() {
         this.round++;
         this.bindings.clear();
-        const c = this.config;
-        this.g = createMatch({
-            index: c.maps[(this.round - 1) % c.maps.length], teamSize: c.player_slots / 2,
-            mode: c.mode, friendly: c.friendly_fire, respawnDelay: c.respawn_seconds, difficulty: c.difficulty,
-            botsOnly: true, seed: c.seed + this.round - 1,
-        });
+        // Drain synchronously only at boot or after an early manual rotation.
+        let level;
+        do level = this.warm(this.round); while (!level);
+        this.g = level.game;
         this.started = false;
         this.over = 0;
         // Hold one provisional place for each returning contender across map loading.
@@ -57,7 +84,9 @@ export class Room {
     prepare(prior) {
         const g = this.g;
         this.world++;
-        this.checksum = mapVersion(g.world);
+        const pending = this.pending?.level;
+        this.checksum = pending?.game === g || pending?.world === g.world ? pending.checksum : mapVersion(g.world);
+        this.pending = null;
         g.online = {
             inputs: [], orders: [null, null], history: new History(),
             handoff: a => this.promote(a.id),
@@ -71,18 +100,27 @@ export class Room {
         };
         this.regions = new Regions(g);
         this.metadata = [];
-        this.delayed = [[], []];
-        this.roster = g.actors.map(a => ({ ...a }));
+        this.delayed = [[], [], []];
+        this.roster = pending?.roster ?? g.actors.map(a => ({ ...a }));
         const slots = new Map([...this.accounts.values()].filter(s => s.slot != null).map(s => [s.slot, s]));
+        const reserved = [0, 0];
+        for (const s of this.waiting) reserved[s.team]++;
         for (const a of g.actors) {
             const s = slots.get(a.id);
             if (s) {
                 const b = assign(this, a.id, s);
                 if (prior) for (const k of stats) b[k] = prior[a.id][k];
-            } else if (prior ? prior[a.id].vacant : this.reserved(a) || !this.isBotSlot(a)) {
-                assign(this, a.id, null);
-            } else a.generation = ++this.generation;
+            } else {
+                a.generation = ++this.generation;
+                if (prior ? prior[a.id].vacant : a.id % g.teamSize < reserved[a.team] || !this.isBotSlot(a)) {
+                    // A fresh placeholder owns no weapons, orders or contacts to retire.
+                    a.vacant = true;
+                    a.life = a.hp = a.down = a.respawn = 0;
+                    g.online.inputs[a.id] = {};
+                }
+            }
         }
+        for (const a of g.actors) health(g, a);
         g.botsOnly = slots.size === 0;
         g.online.history.record(g);
         this.newMapAt = this.clock;
@@ -107,9 +145,6 @@ export class Room {
     }
     isBotSlot(a) {
         return this.config.bots_enabled && 2 * (a.id % this.g.teamSize) + a.team < this.config.max_bots;
-    }
-    reserved(a) {
-        return this.waiting.filter(s => s.team === a.team).length > a.id % this.g.teamSize;
     }
     admission(s, play, team) {
         const id = s.profile.id, binding = this.bindings.get(id);
@@ -147,7 +182,7 @@ export class Room {
             this.accounts.set(profile.id, s);
             this.admission(s, m.play, m.team);
         }
-        s.wave = (cid ^ (cid >>> 1)) & 1;
+        s.wave = this.viewWave();
         s.cid = cid;
         s.expire = 0;
         this.sessions.set(cid, s);
@@ -231,7 +266,15 @@ export class Room {
         const i = list.findIndex(a => a.id === s.look);
         return list[i < 0 ? 0 : (i + step + list.length) % list.length].id;
     }
+    viewWave() {
+        const loads = this.delayed.map(() => 0);
+        for (const other of this.sessions.values()) if (other.mode !== 'wait') loads[other.wave]++;
+        return loads.indexOf(Math.min(...loads));
+    }
+
     setView(s, mode, look) {
+        // Overflow clients share no live view. Rebalance when one actually enters.
+        if (s.mode === 'wait' && mode !== 'wait') s.wave = this.viewWave();
         const a = s.slot == null ? null : this.g.actors[s.slot];
         const pos = s.slot != null || s.team == null ? 0 : 1 + this.waiting.filter(p => p.team === s.team).indexOf(s);
         const identity = [mode, look, a?.generation, a?.life].join('/');
@@ -242,6 +285,7 @@ export class Room {
             if (a) this.g.online.inputs[a.id] = {};
         }
         s.status = identity;
+        s.life = a?.life;
         s.mode = mode;
         s.look = look;
         s.pos = pos;
@@ -325,23 +369,20 @@ export class Room {
     publish(wave = null) {
         const g = this.g;
         this.regions.collect(g);
-        const pic = frame(g, this.metadata[wave ?? 0]);
-        // Each peer receives a complete view at 30 Hz. Delay each event
-        // only for the half of the population due two steps later.
+        const fresh = g.events.splice(0);
         const events = [];
-        for (let i = 0; i < 2; i++) {
+        for (let i = 0; i < this.delayed.length; i++) {
             if (wave != null && wave !== i) {
-                this.delayed[i] = pic.events;
+                for (const e of fresh) this.delayed[i].push(e);
                 continue;
             }
-            events[i] = this.delayed[i].length ? this.delayed[i].concat(pic.events) : pic.events;
-            this.delayed[i] = [];
-            this.metadata[i] = pic.metadata;
+            events[i] = this.delayed[i].length ? this.delayed[i].concat(fresh) : fresh;
+            this.delayed[i].length = 0;
         }
+        let pic;
+        const send = (peer, msg) => this.send(peer, msg);
         for (const s of this.sessions.values()) {
             if (!s.loaded || !events[s.wave]) continue;
-            pic.events = events[s.wave];
-            const send = (peer, msg) => this.send(peer, msg);
             if (!s.ready) {
                 if (s.sync != null || s.regionSeq - s.received >= 2) continue;
                 const view = s.slot != null ? g.actors[s.slot] : null;
@@ -355,7 +396,6 @@ export class Room {
             if (s.mode === 'wait') continue;
             let viewer = g.actors[s.slot ?? s.look];
             if (s.slot != null) {
-                this.setView(s, 'play', s.slot);
                 if (!viewer.hp && !viewer.down) {
                     const watch = this.subject(s);
                     viewer = g.actors[watch] || viewer;
@@ -372,8 +412,16 @@ export class Room {
             const delivery = s.regionSeq - s.received < 3
                 ? this.regions.send(s, g, viewer, send) : null;
             if (!s.rendered && !delivery?.complete) continue;
+            // The final pose is frozen. Keep the terrain stream and late joins live.
+            if (this.over && s.views.has(g.tick) && !events[s.wave].length && (this.clock >> 2) % 15) continue;
             s.rendered = true;
-            project(this, s, pic, viewer, delivery?.locations ?? new Map());
+            if (!pic) {
+                pic = frame(g, this.metadata[wave ?? 0]);
+                if (wave == null) this.metadata = this.delayed.map(() => pic.metadata);
+                else this.metadata[wave] = pic.metadata;
+            }
+            pic.events = events[s.wave];
+            project(this, s, pic, viewer, delivery?.locations);
         }
     }
 
@@ -397,13 +445,20 @@ export class Room {
             }
         }
         if (!this.accounts.size) {
-            if (this.started && this.vacantSince != null && this.clock - this.vacantSince >= 7200) {
-                this.round--;
-                this.start();
+            if (this.started && this.vacantSince != null) {
+                const empty = this.clock - this.vacantSince;
+                if (empty >= 6000) this.warm(this.round);
+                if (empty >= 7200) {
+                    this.round--;
+                    this.start();
+                }
             }
             return;
         }
         const g = this.g;
+        if (this.over) this.warm(this.round + 1);
+        else if (g.mode === 'stopwatch' && !g.leg && !g.online.returnWorld && this.clock % 4 === 2)
+            g.online.returnWorld = this.warm(this.round, true)?.world;
         if (this.over && this.clock >= this.over) {
             this.start();
             return;
@@ -423,12 +478,19 @@ export class Room {
                 this.prepare(prev);
                 return;
             }
+            // A respawn invalidates old inputs on this step, independent of send order.
+            for (const s of this.sessions.values()) {
+                if (s.ready && s.slot != null && g.actors[s.slot].life !== s.life)
+                    this.setView(s, 'play', s.slot);
+            }
             g.online.history.record(g);
             if (g.winner !== -1) this.over = this.clock + 1200;
         }
-        // Odd steps avoid the heavier equipment and objective updates.
-        if (this.started && !this.over) {
-            if (g.tick & 1) this.publish((g.tick >>> 1) & 1);
-        } else if (this.clock % 4 === 0 || this.over === this.clock + 1200) this.publish();
+        // One 30 Hz view per client. Leave every fourth step free for destruction.
+        if (this.over === this.clock + 1200) this.publish();
+        else {
+            const phase = (this.started && !this.over ? g.tick : this.clock) & 3;
+            if (phase) this.publish(phase - 1);
+        }
     }
 }

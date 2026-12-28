@@ -14,9 +14,15 @@ export class Regions {
     }
     collect(g) {
         const w = g.world;
+        if (this.cursor === w.cuts.length) return;
+        const blasts = new Map();
+        for (const e of g.events) {
+            const m = e.masonry;
+            if (m && m.end > m.first && !blasts.has(m.first)) blasts.set(m.first, e);
+        }
         while (this.cursor < w.cuts.length) {
             const start = this.cursor;
-            const source = g.events.find(e => e.masonry?.first === start && e.masonry.end > start);
+            const source = blasts.get(start);
             const end = source?.masonry.end ?? start + 1;
             const cuts = w.cuts.slice(start, end);
             const c = cuts[0], a = w.walls[c[6]];
@@ -26,17 +32,20 @@ export class Regions {
             const id = Number.isFinite(key) ? key : 0;
             let region = this.zones.get(id);
             if (!region) {
-                this.zones.set(id, region = { id, x, z, radius: 0, entries: [] });
+                this.zones.set(id, region = { id, x, z, radius: 0, entries: [], links: [] });
             }
             const born = this.next;
-            const needs = new Map();
+            let needs;
             for (const cut of cuts) {
                 const kind = cut[7];
                 if (kind === RUBBLE) {
                     this.owners.set(this.next++, [id, region.entries.length + 1]);
                 } else if (kind !== PAVING && kind !== LADDER && kind !== DECOR) {
                     const ref = this.owners.get(cut[6]);
-                    if (ref && ref[0] !== id) needs.set(ref[0], Math.max(needs.get(ref[0]) || 0, ref[1]));
+                    if (ref && ref[0] !== id) {
+                        needs ??= new Map();
+                        needs.set(ref[0], Math.max(needs.get(ref[0]) || 0, ref[1]));
+                    }
                 }
                 const dx = Math.max(Math.abs(cut[0] - region.x), Math.abs(cut[3] - region.x));
                 const dz = Math.max(Math.abs(cut[2] - region.z), Math.abs(cut[5] - region.z));
@@ -46,15 +55,15 @@ export class Regions {
             // regardless of audience size or late arrivals.
             const v = region.entries.length;
             const encoded = JSON.stringify([id, v, v + 1, start, born, cuts]);
-            region.entries.push({ start, needs, count: cuts.length, encoded });
+            if (needs) region.links.push({ v, needs });
+            region.entries.push({ start, count: cuts.length, encoded });
             this.cursor = end;
         }
     }
 
     send(s, g, eye, send, prepare = false) {
-        const locations = new Map();
-        if (s.cutCount === this.cursor) return { locations, complete: true };
-        const visible = new Map(), pending = [];
+        if (s.cutCount === this.cursor) return current;
+        const visible = new Map();
         const viewpoints = [];
         if (eye) viewpoints.push(eye);
         if (prepare && s.team !== null) viewpoints.push(...spawns(g, s.team));
@@ -62,22 +71,22 @@ export class Regions {
             if ((s.regions.get(r.id) || 0) === r.entries.length) continue;
             for (const p of viewpoints) {
                 const dx = r.x - p.x, dz = r.z - p.z, d = Math.hypot(dx, dz);
-                const range = 32 + Math.min(12, p.speed || 0) + r.radius;
-                const view = p.yaw != null && dx * Math.cos(p.yaw) + dz * Math.sin(p.yaw) + r.radius > .23 * d;
-                if (d < range || view || s.free) {
+                if (s.free || d < 32 + Math.min(12, p.speed || 0) + r.radius ||
+                    p.yaw != null && dx * Math.cos(p.yaw) + dz * Math.sin(p.yaw) + r.radius > .23 * d) {
                     visible.set(r.id, r.entries.length);
                     break;
                 }
             }
         }
-        // References always point back in time. Flatten the dependency chain
-        // iteratively, then replay in original order across newly visible cells.
+        if (!visible.size) return current;
+        // Only cross-sector rubble references can extend the visible prefixes.
         const queue = [...visible.keys()];
         for (let i = 0; i < queue.length; i++) {
-            const id = queue[i], r = this.zones.get(id);
-            for (let v = s.regions.get(id) || 0; v < visible.get(id); v++) {
-                const e = r.entries[v];
-                for (const [region, version] of e.needs) {
+            const id = queue[i], from = s.regions.get(id) || 0, end = visible.get(id);
+            for (const link of this.zones.get(id).links) {
+                if (link.v >= end) break;
+                if (link.v < from) continue;
+                for (const [region, version] of link.needs) {
                     if (Math.max(visible.get(region) || 0, s.regions.get(region) || 0) < version) {
                         visible.set(region, version);
                         queue.push(region);
@@ -85,27 +94,40 @@ export class Regions {
                 }
             }
         }
+        // Merge one head per sector. A late join never sorts the entire match log.
+        const heads = [], batch = [], locations = new Map();
         for (const [id, end] of visible) {
-            const r = this.zones.get(id);
-            for (let v = s.regions.get(id) || 0; v < end; v++) pending.push([r.entries[v], id, v]);
+            const entries = this.zones.get(id).entries;
+            const v = s.regions.get(id) || 0;
+            heads.push({ id, entries, v, end, entry: entries[v] });
         }
-        pending.sort((a, b) => a[0].start - b[0].start);
-        const batch = [];
+        heads.sort((a, b) => b.entry.start - a.entry.start);
         let size = 0;
-        for (const [e, id, v] of pending) {
+        while (heads.length) {
+            const head = heads[heads.length - 1], e = head.entry;
             if (size && size + e.encoded.length > 24000) break;
             batch.push(e.encoded);
-            s.regions.set(id, v + 1);
+            s.regions.set(head.id, ++head.v);
             locations.set(e.start, s.cutCount);
             s.cutCount += e.count;
             size += e.encoded.length;
+            if (head.v === head.end) heads.pop();
+            else {
+                head.entry = head.entries[head.v];
+                let i = heads.length - 1;
+                while (i && heads[i - 1].entry.start < head.entry.start) {
+                    heads[i] = heads[i - 1];
+                    i--;
+                }
+                heads[i] = head;
+            }
         }
-        if (batch.length) {
-            const n = ++s.regionSeq;
-            const packet = '{"k":"region","world":' + s.world + ',"n":' + n + ',"batch":[' + batch.join(',') + ']}';
-            s.inflight.set(n, packet);
-            send(s, packet);
-        }
-        return { locations, complete: pending.length === batch.length };
+        const n = ++s.regionSeq;
+        const packet = '{"k":"region","world":' + s.world + ',"n":' + n + ',"batch":[' + batch.join(',') + ']}';
+        s.inflight.set(n, packet);
+        send(s, packet);
+        return { locations, complete: !heads.length };
     }
 }
+
+const current = { locations: new Map(), complete: true };

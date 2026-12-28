@@ -1,18 +1,12 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { X509Certificate, createHash } from 'node:crypto';
+import { browserOptions, testPage } from './browser.mjs';
 import { chromium } from 'playwright-core';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 
 const server = process.env.VT_TEST_URL;
-export function browserOptions() {
-    const pin = process.env.VT_TEST_SPKI;
-    return { executablePath: process.env.VT_CHROME, headless: true,
-        args: [...(pin?['--ignore-certificate-errors-spki-list=' + pin]:[]), '--disable-background-timer-throttling',
-            '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'] };
-}
 export function client() {
     const game = resolve(process.env.AURAGO || '../AuraGo');
     const { buildSync } = createRequire(join(game,'package.json'))('esbuild');
@@ -29,16 +23,7 @@ test('two actual clients authenticate, send and receive input, reconnect and rot
     try {
         const bundle = client(), profile = 'Ops-' + Date.now();
         const pages = await Promise.all([0,1,2].map(async () => {
-            const page = await browser.newPage();
-            if (process.env.VT_TEST_CERT) {
-                const cert = new X509Certificate(readFileSync(process.env.VT_TEST_CERT));
-                await page.addInitScript(hash => {
-                    const serverCertificateHashes = [{algorithm:'sha-256', value:new Uint8Array(hash)}];
-                    window.WebTransport = class extends WebTransport {
-                        constructor(url) { super(url, { serverCertificateHashes }); }
-                    };
-                }, [...createHash('sha256').update(cert.raw).digest()]);
-            }
+            const page = await testPage(browser);
             await page.goto(server + '/v1/info');
             await page.addScriptTag({ content: bundle });
             await page.evaluate(server => {

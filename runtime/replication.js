@@ -10,6 +10,7 @@ export function resetView(room, s) {
     s.views = new Map();
     s.last = {};
     s.metadata = [];
+    s.blockers = [];
     s.quiet = false;
 }
 
@@ -60,15 +61,15 @@ export function frame(g, previous) {
         return { stamp: {}, values, generation, life: a.life,
             patch: diff && JSON.stringify(diff), previous: prev?.stamp };
     });
-    return { actors, metaKeys: keys, bytes: encodeActors(actors), metadata, events: g.events.splice(0),
+    return { actors, metaKeys: keys, bytes: encodeActors(actors), metadata,
         context: { ...g, events: [] }, shared: Object.create(null) };
 }
 
-function allowed(g, viewer, team, b, free) {
+function allowed(g, viewer, s, b) {
     if (b.vacant) return false;
-    if (free || b.team === team) return true;
+    if (s.free || b.team === s.team) return true;
     if (!viewer || b.hp <= 0 && !b.down && !b.fall) return false;
-    return inView(g.world, viewer, b) && visible(g.world, viewer, b);
+    return inView(g.world, viewer, b) && visible(g.world, viewer, b, s.blockers[b.id] ??= {});
 }
 
 const publicEvents = new Set(['blast', 'collapse', 'impact', 'masonry', 'mission', 'airstrike']);
@@ -101,7 +102,7 @@ function eventsFor(g, s, picture, visible, offsets, viewer) {
         if (event.victim != null && !(visible & (1 << event.victim))) delete event.victim;
         if (!seen) event.id = viewer.id;
         if (e.masonry) {
-            const first = offsets.get(e.masonry.first);
+            const first = offsets?.get(e.masonry.first);
             event.masonry = first == null ? null : { ...e.masonry, first, end: first + e.masonry.end - e.masonry.first };
         }
         if (e.type === 'shot' && e.id === s.slot) event.sequence = s.sequence;
@@ -126,7 +127,7 @@ export function project(room, s, picture, viewer, offsets) {
     const updates = [];
     let mask = 0;
     for (const b of g.actors) {
-        if (!allowed(g, viewer, s.team, b, s.free)) {
+        if (!allowed(g, viewer, s, b)) {
             s.metadata[b.id] = undefined;
             continue;
         }

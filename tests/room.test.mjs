@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { fixture } from './fixture.mjs';
+import { config, fixture } from './fixture.mjs';
+import { load } from './import.mjs';
 
 test('a lost tap reaches the server exactly once, expires, and cannot fire across a life', () => {
     const { room, join, host, run, send, packets } = fixture();
@@ -92,6 +93,61 @@ test('queued teammates only, spectator limits, atomic handoff, delayed attributi
     assert.equal(room.sessions.get(5).mode, 'free');
     assert(!packets.some(p => p[1] === 0 && p[2].k === 'chat'));
 });
+test('a rotation prepares a private arena and commits it only after intermission', () => {
+    const { room, join, host, run } = fixture({ maps: [0, 6] });
+    const first = join(1);
+    const old = room.g;
+    old.duration = 1 / 120;
+    run(1);
+    run(1);
+    assert.ok(room.pending);
+    assert.equal(room.pending.level, undefined);
+    run(500);
+    const { game, checksum } = room.pending.level;
+    assert.equal(room.g, old);
+    assert.equal(room.info().index, 0);
+    assert.equal(game.index, 6);
+    assert.equal(checksum, host.mapVersion(game.world));
+    assert.equal(game.tick, 0);
+    const next = join(2, 1);
+    run(698);
+    assert.equal(room.g, old);
+    run(1);
+    assert.equal(room.g, game);
+    assert.equal(room.g.tick, 0);
+    assert.equal(room.checksum, checksum);
+    assert.equal(room.pending, null);
+    assert.equal(first.world, room.world);
+    assert.equal(next.world, room.world);
+    assert.equal(room.g.actors.filter(a => a.vacant).length, room.g.actors.length);
+    assert.equal(room.g.actors[0].base, 100);
+});
+
+test('idle reset and stopwatch use clean worlds of the current map', () => {
+    const { room, join, run, host } = fixture({ maps: [4, 6], mode: 'stopwatch' });
+    const player = join(1);
+    run(950);
+    const next = room.g.online.returnWorld;
+    assert.equal(next.index, 4);
+    assert.notEqual(next, room.g.world);
+    room.g.duration = (room.g.tick + 1) / 120;
+    run(1);
+    assert.equal(room.g.leg, 1);
+    assert.equal(room.g.world, next);
+    assert.equal(room.checksum, host.mapVersion(next));
+    assert.equal(room.g.actors[player.slot].account, 1);
+    room.leave(1, true);
+    run(7199);
+    const reset = room.pending.level.game;
+    assert.equal(reset.index, 4);
+    assert.equal(room.g.world, next);
+    run(1);
+    assert.equal(room.g, reset);
+    assert.equal(room.round, 1);
+    assert.equal(room.g.leg, 0);
+    assert.equal(room.g.world.cuts.length, 0);
+});
+
 test('neutral viewing is bound to the profile for both stopwatch legs', () => {
     const { room, join, run, send } = fixture({ mode: 'stopwatch' });
     const s = join(1, 0, false);
@@ -150,24 +206,66 @@ test('round change preserves full teams even when the last spectator loads first
     assert(room.waiting.includes(extra));
 });
 
+test('all respawns discard previous-life input before the next tick, even between views', () => {
+    const { join, packets, room, run, send, host } = fixture();
+    const players = [join(1), join(2), join(3)];
+    run(3);
+    const serials = players.map(s => s.serial);
+    for (const s of players) {
+        const a = room.g.actors[s.slot];
+        Object.assign(a, { hp: 0, down: 0, respawn: room.g.time + 1 / 120 });
+        send(s, { k: 'i', rows: [1, 2, 3].map(n => host.sample(n, { up: true, shoot: true })) });
+    }
+    packets.length = 0;
+    run(1);
+    assert.ok(!packets.some(([, lane]) => lane === 1));
+    players.forEach((s, i) => {
+        assert.ok(s.serial > serials[i]);
+        assert.equal(s.life, room.g.actors[s.slot].life);
+        assert.equal(s.queue.length, 0);
+        assert.equal(s.sequence, 0);
+        assert.equal(room.g.online.inputs[s.slot].shoot, undefined);
+    });
+});
+
 test('staggered 30 Hz views deliver each event once, including at the round boundary', () => {
     const { join, packets, room, run } = fixture();
-    const a = join(1), b = join(3);
-    assert.notEqual(a.wave, b.wave);
+    // Sparse connection IDs must not put every player in the same wave.
+    const audience = Array.from({ length: 20 }, (_, i) => join(4 * i + 1, i % 2, i < 16));
     packets.length = 0;
     for (let i = 0; i < 12; i++) {
         room.g.events.push({ type: 'mission', id: 0, code: 'round-' + i });
+        const from = packets.length;
         run(1);
+        const poses = packets.slice(from).filter(([, lane]) => lane === 1).length;
+        if (room.g.tick % 4 === 0) assert.equal(poses, 0);
+        else assert.ok(poses === 6 || poses === 7);
     }
-    for (const s of [a, b]) assert.equal(packets.filter(p => p[0] === s.cid && p[1] === 1).length, 3);
-    room.g.duration = room.g.time + 1/120;
+    for (const s of audience) assert.equal(packets.filter(p => p[0] === s.cid && p[1] === 1).length, 3);
+    room.g.duration = room.g.time + 1 / 120;
     run(6);
-    for (const s of [a, b]) {
+    for (const s of audience) {
         const messages = packets.filter(p => p[0] === s.cid && p[2].k === 'info').map(p => p[2]);
         const events = messages.flatMap(m => m.events).filter(e => e.code?.startsWith?.('round-'));
-        assert.deepEqual(events.map(e => e.code),Array.from({ length: 12 },(_,i) => 'round-' + i));
+        assert.deepEqual(events.map(e => e.code), Array.from({ length: 12 }, (_, i) => 'round-' + i));
         assert.ok(messages.some(m => m.changes.winner >= 0));
     }
+    packets.length = 0;
+    run(60);
+    for (const s of audience) assert.equal(packets.filter(p => p[0] === s.cid && p[1] === 1).length, 1);
+});
+
+test('an overflow group entering the match spreads out across the three sends', () => {
+    const { join, room } = fixture();
+    const active = Array.from({ length: 16 }, (_, i) => join(i + 1, i % 2));
+    for (let i = 0; i < 4; i++) join(17 + i, 0, false);
+    const group = Array.from({ length: 12 }, (_, i) => join(21 + i, i % 2));
+    assert.ok(group.every(s => s.mode === 'wait'));
+    for (const s of active.slice(0, 12)) room.leave(s.cid, true);
+    assert.ok(group.every(s => s.mode === 'play'));
+    const loads = [0, 0, 0];
+    for (const s of room.sessions.values()) loads[s.wave]++;
+    assert.deepEqual(loads.sort(), [6, 7, 7]);
 });
 
 test('32 occupied poses fit one datagram and missing baselines recover', () => {
@@ -233,4 +331,21 @@ test('only confirmed spectator intent bypasses ping checks, including during rec
     assert.equal(intent(3), true);
     assert.equal(join(4, 0, false, 0, 2).mode, 'free');
     assert.equal(intent(4), true);
+});
+
+test('startup warms a throwaway room without sending trial packets, saving XP or moving the real match', () => {
+    const host = load(), packets = [];
+    const cfg = { ...config, bots_enabled: true, max_bots: 12, maps: [0] };
+    const game = host.startRoom(cfg, (cid, lane, raw) => packets.push([cid, lane, JSON.parse(raw)]));
+    assert.deepEqual(packets, [[0, 3, JSON.parse(JSON.stringify(game.info()))]]);
+    assert.equal(game.round, 1);
+    assert.equal(game.clock, 0);
+    assert.equal(game.g.tick, 0);
+    assert.equal(game.accounts.size + game.sessions.size + game.waiting.length, 0);
+    assert.equal(game.g.actors.filter(a => !a.vacant).length, 12);
+    assert.equal(game.awards, 0);
+    const cold = new host.Room(cfg, () => {});
+    assert.equal(game.checksum, cold.checksum);
+    assert.equal(game.g.world.cuts.length, cold.g.world.cuts.length);
+    assert.equal(game.g.random(), cold.g.random());
 });

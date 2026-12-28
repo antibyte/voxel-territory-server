@@ -1,22 +1,19 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { chromium } from 'playwright-core';
+import { browserOptions, testPage } from './browser.mjs';
 
 const target = process.env.VT_TEST_URL;
 test('two game clients register, deploy, confirm movement and exchange private team chat', {
     skip: !target,timeout:105000
 }, async () => {
-    const pin = process.env.VT_TEST_SPKI;
-    const browser = await chromium.launch({executablePath:process.env.VT_CHROME,headless:true,
-        args:['--enable-unsafe-swiftshader','--disable-backgrounding-occluded-windows',
-            '--disable-renderer-backgrounding','--disable-background-timer-throttling',
-            ...(pin ? ['--ignore-certificate-errors-spki-list='+pin] : [])]});
+    const browser = await chromium.launch(browserOptions('--enable-unsafe-swiftshader'));
     const errors = [];
     const clients = [];
     const profile = 'Test-' + Date.now().toString(36);
     try {
         for (const i of [0,1]) {
-            const page = await browser.newPage({viewport:{width:960,height:540}});
+            const page = await testPage(browser,{viewport:{width:960,height:540}});
             clients.push(page);
             page.setDefaultTimeout(15500);
             page.on('pageerror',e=> errors.push(e.stack?.slice(0,500) || e.message));

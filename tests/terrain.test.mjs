@@ -138,3 +138,108 @@ test('a blast targeting newer rubble first loads both revisions of the hidden or
     assert.equal(map.world.rubble.length, 2);
     for (const i of [0, 1]) assert.deepEqual(map.world.rubble[i].solids, w.rubble[i].solids);
 });
+
+test('a late viewer merges large sector journals one bounded batch at a time', () => {
+    const { room, join, send } = fixture();
+    const s = join(1, 0, false), g = room.g;
+    const count = 12000;
+    for (let i = 0; i < count; i++) {
+        const x = (i % 7) * 12 - 36;
+        g.world.cuts.push([x, 0, 0, x + 1, 1, 1, -1, RUBBLE]);
+    }
+    room.regions.collect(g);
+    let reads = 0;
+    for (const zone of room.regions.zones.values()) {
+        zone.entries = new Proxy(zone.entries, {
+            get(t, k) { if (k !== 'length') reads++; return t[k]; },
+        });
+    }
+    let next = 0;
+    while (next < count) {
+        reads = 0;
+        const m = collect(room, s, g, g.actors[0]);
+        assert.ok(m.batch.length > 0 && JSON.stringify(m).length <= 25000);
+        assert.ok(reads <= m.batch.length + room.regions.zones.size);
+        for (const row of m.batch) assert.equal(row[3], next++);
+        send(s, { k: 'regionAck', n: m.n });
+    }
+    assert.equal(s.cutCount, count);
+    assert.equal(collect(room, s, g, g.actors[0]), undefined);
+});
+
+const { makeWorld } = await game('world.js');
+const { PAVING } = await game('erosion.js');
+const { startFall, resolvePaths } = await game('falling-blocks.js');
+const { prepareCrowns, prepareTree, screenCrown } = await game('fallen-foliage.js');
+const { voxelFailure, prepareFracture, fractureTick } = await game('voxel-failure.js');
+const { materialGrid } = await game('lattice.js');
+
+test('staged debris hits the release geometry before the first damaging contact', () => {
+    const w = makeWorld(0);
+    const deck = w.box(-5, -34, 9, 7, 0.26, 'loft', 5);
+    const shape = [[-7, 8, -35, -3, 9, -33, 100]];
+    const start = () => {
+        const f = { land: 3, x: -5, y: 9, z: -34, side: 1, n: 0, pitch: 0.25 };
+        startFall({ world: w, time: 2 }, f, shape);
+        return f;
+    };
+    const sync = start();
+    assert.ok(sync.blocks.some(b => b.deck === deck));
+    w.serverTick = 240;
+    const staged = start();
+    assert.ok(staged.paths);
+    w.serverTick++;
+    deck.gone = true;
+    deck.goneAt = w.serverTick;
+    w.box(-5, -34, 9, 7, 0.3, 'roof', 7).bornAt = w.serverTick;
+    for (let i = 0; i < 24 && staged.paths; i++) resolvePaths(w, staged);
+    assert.ok(!staged.paths);
+    for (const k of ['land', 'sweep', 'blocks', 'impacts']) assert.deepEqual(staged[k], sync[k]);
+});
+
+test('a tree gives no cover in flight and respects a later crater when it lands', () => {
+    const w = makeWorld(0);
+    for (const _ of prepareCrowns(w)) { /* initial map build */ }
+    const a = w.trees[0];
+    a.fall = [0, 1, 0, 4, 0.5];
+    const f = { serial: a.serial };
+    for (let i = 0; i < 160 && !f.screen; i++) prepareTree(w, f);
+    assert.ok(f.screen?.root);
+    assert.equal(w.crowns?.length ?? 0, 0);
+    const b = f.screen.root.b;
+    applyCut(w, [b[0] - 1, -0.7, b[2] - 1, b[3] + 1, 0.1, b[5] + 1, -1, PAVING]);
+    screenCrown(w, a, f.screen);
+    screenCrown(w, a);
+    assert.notEqual(w.crowns[0], f.screen);
+    assert.deepEqual(w.crowns[0].boxes, w.crowns[1].boxes);
+});
+
+test('staged floor failure survives scratch reuse and rejects stale supports', () => {
+    const w = makeWorld(0);
+    const a = w.box(0, 0, 12, 12, 0.25, 'loft', 7);
+    a.member = w.frames.length;
+    w.frames.push({ parts: [a] });
+    const exact = voxelFailure(w, a);
+    assert.ok(exact.length);
+    w.serverTick = 1;
+    w.voxelQueue = new Set([a]);
+    const g = { world: w };
+    prepareFracture(w);
+    assert.ok(w.fracture && !w.fracture.loose);
+    w.voxelQueue.add(a);
+    assert.equal(fractureTick(g, assert.fail), false);
+    assert.ok(w.voxelQueue.has(a));
+    assert.ok(!w.fracture);
+    for (let i = 0; i < 8 && !w.fracture?.loose; i++) {
+        prepareFracture(w);
+        materialGrid(40000).fill(2);
+    }
+    let count = 0;
+    assert.equal(fractureTick(g, (_, frame, parts) => {
+        count++;
+        assert.equal(frame, w.frames[a.member]);
+        assert.deepEqual(parts, exact);
+    }), true);
+    assert.equal(count, 1);
+    assert.equal(fractureTick(g, assert.fail), false);
+});
