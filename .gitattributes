@@ -1,0 +1,6 @@
+* text=auto eol=lf
+*.png -text
+*.webp -text
+*.ogg -text
+*.mp3 -text
+*.wasm -text

@@ -1,0 +1,43 @@
+[Unit]
+Description=Voxel Territory authoritative multiplayer
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+DynamicUser=yes
+StateDirectory=voxel-territory
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/voxel-territory
+LoadCredential=fullchain.pem:/etc/letsencrypt/live/game.example/fullchain.pem
+LoadCredential=privkey.pem:/etc/letsencrypt/live/game.example/privkey.pem
+ExecStart=/srv/voxel-territory/current/server /etc/voxel-territory/server.json
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=30s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ProtectClock=yes
+ProtectHostname=yes
+TasksMax=96
+MemoryHigh=400000000
+MemoryMax=512000000
+MemorySwapMax=0
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,29 @@
+{
+  "bind": "127.0.0.1:8787",
+  "origins": [
+    "https://game.example"
+  ],
+  "certificate": "/run/credentials/voxel-territory.service/fullchain.pem",
+  "private_key": "/run/credentials/voxel-territory.service/privkey.pem",
+  "web_root": null,
+  "database": "/var/lib/voxel-territory/players.sqlite",
+  "player_slots": 16,
+  "spectator_slots": 4,
+  "bots_enabled": true,
+  "max_bots": 12,
+  "maps": [
+    0,
+    6,
+    2,
+    3,
+    4,
+    5,
+    1
+  ],
+  "mode": "objective",
+  "friendly_fire": true,
+  "respawn_seconds": 10,
+  "difficulty": 1,
+  "seed": 713,
+  "quic_bind": "0.0.0.0:443"
+}

@@ -1,0 +1,30 @@
+[package]
+name = "voxel-territory-server"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Authoritative Voxel Territory multiplayer host"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.9", features = ["tls-rustls-no-provider"] }
+base64 = "0.22"
+bytes = "1"
+miniz_oxide = "0.8"
+ring = "0.17"
+rusqlite = { version = "0.44", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "time", "net", "sync", "fs"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+unicode-normalization = "0.1"
+v8 = "158.1"
+wtransport = "0.7.2"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

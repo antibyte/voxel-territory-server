@@ -1,0 +1,13 @@
+{
+  "name": "voxel-territory-server-tools",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "pack": "node scripts/pack.mjs",
+    "test": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1",
+    "ws": "8.23.4"
+  }
+}
