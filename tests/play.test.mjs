@@ -32,6 +32,11 @@ test('two game clients register, deploy, confirm movement and exchange private t
             await code.waitFor();
             assert((await code.inputValue()).length>=30);
             await page.locator('.vt-dossier .vt-launch').click();
+            await page.locator('.vt-dossier .vt-recover').click();
+            const back = page.getByRole('button', { name: i ? 'Back' : 'Zurück', exact: true });
+            assert.equal(await back.count(), 1);
+            if (i) await page.keyboard.press('Escape');
+            else await back.click();
             await page.locator('.vt-netPair select').nth(1).selectOption(String(i));
             await page.locator('.vt-netPair .vt-launch').click();
             await page.waitForFunction(()=> window.VoxelTerritoryApp.inspect('play')?.frames > 2);

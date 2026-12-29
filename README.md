@@ -10,7 +10,7 @@ Build on a development machine. The 512 MB runtime target does not cover compila
 
 Place the [game checkout](https://github.com/antibyte/AuraGo) at `../AuraGo` or set `AURAGO` to an absolute path for the Node tools. Use the same game sources for **both** builds. The multiplayer files include `scripts/voxel-territory-version.mjs` and `scripts/voxel-territory-motion.rs`.
 
-For rules ID `6587cdec4734412b9d8f3b3f` use the following reproducible checkout. Run this from the server directory with **no existing** `../AuraGo` directory. The patch contains only the game sources, scripts, styles and translations for this build. Skip the patch if your checkout already has this matching revision.
+For rules ID `53712998deda3c61564e47c5` use the following reproducible checkout. Run this from the server directory with **no existing** `../AuraGo` directory. The patch contains only the game sources, scripts, styles and translations for this build. Skip the patch if your checkout already has this matching revision.
 
 ```sh
 (
@@ -20,8 +20,8 @@ For rules ID `6587cdec4734412b9d8f3b3f` use the following reproducible checkout.
   git -C ../AuraGo checkout --detach 8c9225abe302c2b9c39dc3e5b8863d61bd8c65b2
   patchfile=$(mktemp)
   trap 'rm -f -- "$patchfile"' EXIT
-  curl -fsSLo "$patchfile" https://auragobot.de/play/source/voxel-territory-6587cdec4734412b9d8f3b3f.patch
-  printf '%s  %s\n' 9730d2f501802aa1ab333cb82de8e09c498be80c6f6a1ef220de4cdd7dd90c18 "$patchfile" | sha256sum -c -
+  curl -fsSLo "$patchfile" https://auragobot.de/play/source/voxel-territory-53712998deda3c61564e47c5.patch
+  printf '%s  %s\n' 5592e7dc432163bea33bb6884c02303f0ceab74827a69ae1891a4c73d0541a69 "$patchfile" | sha256sum -c -
   git -C ../AuraGo apply "$patchfile"
 )
 ```
@@ -78,6 +78,7 @@ The goal is to finish 99% of steps below 6 ms within the 8.33 ms budget. Check w
 
 - A player with a free seat deploys immediately. If bots occupy the available places, the oldest eligible teammate takes the next bot respawn. A living or revivable bot keeps its place. While waiting, only friendly perspectives are available.
 - Players and bots have up to five seconds of protection after spawning, including when a waiting teammate takes a bot slot. A medic revival gives two seconds. Attacking ends protection immediately.
+- At the same difficulty, multiplayer bots have 5% more firearm spread than offline bots. Human accuracy and damage are unchanged.
 - Neutral spectators can watch both teams and fly freely. Once a profile has received a neutral view it cannot play until the next round, including after reconnects and between stopwatch legs. A request to play reserves a place in the next admission cycle.
 - Press **Enter** for team text chat. Only active team members participate. The radio menu works separately. There is no microphone or voice transport.
 - The server stops stale movement and fire after 150 ms of missing input. An unexpected disconnect reserves the vulnerable player for up to ten seconds. The browser retries transient outages for up to 90 seconds. A profile can hold one session.
