@@ -15,6 +15,7 @@ test('a lost tap reaches the server exactly once, expires, and cannot fire acros
     send(s, commands);
     run(22);
     assert.equal(a.ammo, before - 1);
+    assert.equal(a.shield, 0);
     assert.equal(s.sequence, 42);
     assert.equal(packets.flatMap(p => p[2].events || []).filter(e => e.type === 'shot').length, 1);
     send(s, { ...commands, life: 99, rows: [host.sample(43, { shoot: true })] });
@@ -73,6 +74,7 @@ test('queued teammates only, spectator limits, atomic handoff, delayed attributi
     assert.equal(healer.task, null);
     const player = room.g.actors[0];
     assert.notEqual(player.generation, bot.generation);
+    assert.equal(player.shield, (room.g.tick + 600) * (1 / 120));
     assert.equal(player.points, 0);
     const old = first.serial;
     room.leave(1);
@@ -295,6 +297,23 @@ test('seven maps run with empty, mixed and filled rosters', { timeout: 90000 }, 
             room.leave(1, true); room.leave(2, true);
             room.start();
         }
+    }
+});
+
+test('five seconds of spawn protection apply at the rewound shot time', () => {
+    for (const shown of [599, 600]) {
+        const { room, join, host, run, send } = fixture();
+        const s = join(1), other = join(2, 1);
+        const g = room.g, shooter = g.actors[s.slot], target = g.actors[other.slot];
+        assert.equal(target.shield, 5);
+        Object.assign(shooter, { x: -56, y: 0, z: -4, yaw: Math.PI / 2, pitch: -.1, releaseFire: false });
+        Object.assign(target, { x: -56, y: 0, z: 0 });
+        const hp = target.hp;
+        run(shown + 3);
+        send(s, { k: 'i', shown, rows: [host.sample(1, { shoot: true })] });
+        run(1);
+        assert.equal(g.online.history.at(g, shooter).tick, shown);
+        assert.equal(target.hp < hp, shown === 600);
     }
 });
 

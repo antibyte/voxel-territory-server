@@ -16,20 +16,20 @@ function collect(room, s, g, eye) {
     return out[0];
 }
 
-test('Sternwarte seed 713 replays the full collapse for a late observer', { timeout: 90000 }, () => {
+test('Sternwarte seed 793 replays the full collapse for a late observer', { timeout: 90000 }, () => {
     const { room, join, send } = fixture({ maps: [2] });
     const s = join(1, 0, false);
-    const g = createMatch({ index: 2, teamSize: 8, botsOnly: true, seed: 713 });
+    const g = createMatch({ index: 2, teamSize: 8, botsOnly: true, seed: 793 });
     let count = 0;
-    for (let i = 1; i <= 11180; i++) {
+    for (let i = 1; i <= 21860; i++) {
         step(g);
         if (i % 2) continue;
         room.regions.collect(g);
         const frame = snapshot(g, count);
-        if (i === 11180) {
-            assert.equal(count, 370);
-            assert.equal(frame.cuts.length, 390);
-            assert.equal(JSON.stringify(frame.cuts).length, 25486);
+        if (i === 21860) {
+            assert.equal(count, 896);
+            assert.equal(frame.cuts.length, 432);
+            assert.equal(JSON.stringify(frame.cuts).length, 28946);
         }
         count = g.world.cuts.length;
     }
