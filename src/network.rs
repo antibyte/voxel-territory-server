@@ -70,7 +70,7 @@ impl Latency {
         } else {
             0
         };
-        self.severe = if ms > 150 {
+        self.severe = if ms > 175 {
             self.severe.saturating_add(1)
         } else {
             0
@@ -100,7 +100,7 @@ fn latency_uses_sustained_server_measurements() {
     }
     assert_eq!(link.sample(101), Some(101));
     for _ in 0..24 {
-        assert_eq!(link.sample(150), Some(150));
+        assert_eq!(link.sample(175), Some(175));
         assert_eq!(link.severe, 0);
     }
     assert_eq!(link.sample(100), None);
@@ -109,10 +109,10 @@ fn latency_uses_sustained_server_measurements() {
         link.sample(180);
         assert!(link.severe < 10);
     }
-    link.sample(150);
+    link.sample(175);
     assert_eq!(link.severe, 0);
     for _ in 0..10 {
-        link.sample(151);
+        link.sample(176);
     }
     assert_eq!(link.severe, 10);
 }

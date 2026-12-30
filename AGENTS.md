@@ -7,7 +7,7 @@ Host one authoritative game on Linux. Keep offline play independent of this serv
 This repository owns transport, persistence and server operation. `src/` hosts one isolate, network sessions and the SQLite writer. `runtime/` owns room state, input admission, rewind and replication. `web/` and `deploy/` provide standalone hosting and the TLS proxy example. The sibling AuraGo checkout owns the shared rules, client, maps and authored assets.
 
 ## Local contracts
-Keep profiles, recovery material, local certificates and runtime state outside published files. Do not send unfiltered match snapshots or team chat to unauthorized peers. Wait for the actual bot respawn before transferring a seat. Exempt only neutral viewers without play intent from the sustained ping policy. Both stopwatch legs share the same team bindings.
+Keep profiles, recovery material, local certificates and runtime state outside published files. Do not send unfiltered match snapshots or team chat to unauthorized peers. Wait for the actual bot respawn before transferring a seat. Disconnect after ten consecutive server measurements above 175 ms. Only neutral viewers without play intent are exempt from the sustained ping policy. Both stopwatch legs share the same team bindings.
 
 Keep the world at 120 Hz and send each active viewer 30 updates per second. Stagger views over three steps and reserve the fourth for destruction. Keep event delivery ordered per viewer. A life or generation change invalidates input before the next simulation step, even between sends. Retest visibility at send time. Terrain packets must preserve dependency order and only merge the required prefixes of each region.
 

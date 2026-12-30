@@ -82,7 +82,7 @@ The goal is to finish 99% of steps below 6 ms within the 8.33 ms budget. Check w
 - Neutral spectators can watch both teams and fly freely. Once a profile has received a neutral view it cannot play until the next round, including after reconnects and between stopwatch legs. A request to play reserves a place in the next admission cycle.
 - Press **Enter** for team text chat. Only active team members participate. The radio menu works separately. There is no microphone or voice transport.
 - The server stops stale movement and fire after 150 ms of missing input. An unexpected disconnect reserves the vulnerable player for up to ten seconds. The browser retries transient outages for up to 90 seconds. A profile can hold one session.
-- The server samples ping every two seconds. Three consecutive samples over 100 ms warn the player. Two samples at or below 100 ms clear the warning. Ten consecutive samples over 150 ms end the session with a message. Only pure spectators are exempt. Asking to play re-enables the checks, including during the wait.
+- The server samples ping every two seconds. Three consecutive samples over 100 ms warn the player. Two samples at or below 100 ms clear the warning. Ten consecutive samples over 175 ms end the session with a message. Only pure spectators are exempt. Asking to play re-enables the checks, including during the wait.
 - Each unique name is bound to a non-exportable browser signing key. Keep the one-use recovery code privately. Recovering the name rotates both the key and the code. Without the browser key or recovery code there is no self-service recovery. The server persists seven XP tracks and derives ranks from them. Use a consistent HTTPS origin so the browser can find its key.
 
 ## Public hosting
